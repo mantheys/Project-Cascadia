@@ -296,7 +296,46 @@ fi
 # fbkeyboard font-dejavu`.  The touchscreen is found
 # by name, not by event number: fbkeyboard's own uinput device is an event node
 # too.
-if command -v fbkeyboard >/dev/null 2>&1; then
+#
+# Dashboard appliance: if /opt/monitoad is present (added by the image's keep
+# overlay), run the monitoad dashboard on the framebuffer and skip the on-screen
+# keyboard.  This image has no OpenRC -- PID 1 is this script -- so the dashboard
+# is started here, in a restart loop (it retries the server itself, so it does
+# not need the network up first).  A normal image has no /opt/monitoad and falls
+# through to fbkeyboard unchanged.
+if [ -d /opt/monitoad ]; then
+    # The dashboard's runtime (python3, Pillow, the DejaVu font, and an ssh
+    # client for the collector) is too large to bake into a pcless image --
+    # it would overflow iBEC's heap -- so it is installed here, over the
+    # network, on the first boot.  This runs in the background because `wifi
+    # up` is later in this script: it waits for the network, installs what is
+    # missing, then keeps the dashboard running (restarting it if it stops).
+    # HOME and a runtime dir are set so the collector's ssh control socket has
+    # somewhere to live.
+    setsid sh -c '
+        export HOME=/root XDG_RUNTIME_DIR=/run PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        mkdir -p /root/.ssh
+        cd /opt/monitoad
+        # The install retries inside the loop: if the network is down or slow at
+        # boot the runtime stays missing, so each pass waits for the network and
+        # tries again until it succeeds, rather than failing forever.
+        while :; do
+            if ! command -v python3 >/dev/null 2>&1; then
+                i=0; while [ $i -lt 30 ]; do
+                    ping -c1 -W1 1.1.1.1 >/dev/null 2>&1 && break
+                    i=$((i + 1)); sleep 2
+                done
+                apk update >/dev/null 2>&1
+                apk add python3 py3-pillow font-dejavu openssh-client >/tmp/monitoad-apk.log 2>&1
+            fi
+            if command -v python3 >/dev/null 2>&1; then
+                python3 -m monitoad -c /etc/monitoad/config.toml run
+            fi
+            sleep 5
+        done
+    ' >/tmp/monitoad.log 2>&1 </dev/null &
+    msg "monitoad dashboard starting (installs its runtime over the network on first boot; /tmp/monitoad.log)"
+elif command -v fbkeyboard >/dev/null 2>&1; then
     ts=
     for n in /sys/class/input/event*; do
         [ "$(cat "$n/device/name" 2>/dev/null)" = "S5L8940X Capacitive TouchScreen" ] \
